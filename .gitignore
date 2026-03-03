@@ -2,3 +2,6 @@ train/
 test/
 *.pth
 __pycache__/
+
+test_small/
+train_small/

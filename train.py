@@ -1,51 +1,137 @@
+from tqdm import tqdm
 import torch
-from torchvision import datasets,transforms,models
+from torchvision import datasets, transforms, models
 from torch.utils.data import DataLoader
-from torch import nn,optim
+from torch import nn, optim
 
-print("Loading dataset...")
+# ==============================
+# 1. Device Configuration
+# ==============================
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print("Using device:", device)
 
-transform=transforms.Compose([
-    transforms.Resize((224,224)),
-    transforms.ToTensor()
+# ==============================
+# 2. Data Preprocessing & Augmentation
+# ==============================
+
+train_transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.RandomHorizontalFlip(),
+    transforms.RandomRotation(10),
+    transforms.ColorJitter(brightness=0.2, contrast=0.2),
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406],
+                         [0.229, 0.224, 0.225])
 ])
 
-train_data=datasets.ImageFolder("train",transform=transform)
+test_transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406],
+                         [0.229, 0.224, 0.225])
+])
 
-print("Images found:",len(train_data))
+print("Loading datasets...")
 
-train_loader=DataLoader(
-    train_data,
-    batch_size=32,
-    shuffle=True,
-    num_workers=0   # VERY IMPORTANT for Windows
-)
+# Use small dataset
+train_data = datasets.ImageFolder("train_small", transform=train_transform)
+test_data = datasets.ImageFolder("test_small", transform=test_transform)
 
-print("Loading model...")
+print("Train Images:", len(train_data))
+print("Test Images:", len(test_data))
+print("Class mapping:", train_data.class_to_idx)
 
-model=models.resnet18(weights="DEFAULT")
-model.fc=nn.Linear(model.fc.in_features,2)
+# Create DataLoaders
+train_loader = DataLoader(train_data, batch_size=16, shuffle=True)
+test_loader = DataLoader(test_data, batch_size=16, shuffle=False)
+# ==============================
+# 3. Load Transfer Learning Model
+# ==============================
 
-loss_fn=nn.CrossEntropyLoss()
-optimizer=optim.Adam(model.parameters(),lr=0.001)
+model = models.resnet18(weights="DEFAULT")
 
-print("Training started...")
+# Freeze all pretrained layers
+for param in model.parameters():
+    param.requires_grad = False
 
-for epoch in range(5):
-    print("Epoch",epoch+1)
+# Replace final layer
+model.fc = nn.Linear(model.fc.in_features, 2)
 
-    for i,(img,label) in enumerate(train_loader):
+model = model.to(device)
 
-        out=model(img)
-        loss=loss_fn(out,label)
+# ==============================
+# 4. Loss, Optimizer & Scheduler
+# ==============================
+
+loss_fn = nn.CrossEntropyLoss()
+
+# Train only final layer
+optimizer = optim.Adam(model.fc.parameters(), lr=0.0001)
+
+scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=5, gamma=0.5)
+
+# ==============================
+# 5. Training Loop
+# ==============================
+
+epochs = 10
+
+for epoch in range(epochs):
+
+    model.train()
+    running_loss = 0.0
+    correct = 0
+    total = 0
+
+    print(f"\nEpoch {epoch+1}/{epochs}")
+
+    for images, labels in tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs}"):
+
+        images, labels = images.to(device), labels.to(device)
+
+        outputs = model(images)
+        loss = loss_fn(outputs, labels)
 
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
 
-        if i%10==0:
-            print("batch",i)
+        running_loss += loss.item()
 
-torch.save(model.state_dict(),"model.pth")
+        _, predicted = torch.max(outputs, 1)
+        total += labels.size(0)
+        correct += (predicted == labels).sum().item()
 
-print("DONE MODEL CREATED")
+    train_acc = 100 * correct / total
+    print("Train Loss:", running_loss / len(train_loader))
+    print("Train Accuracy:", train_acc)
+
+    # ==========================
+    # 6. Evaluation
+    # ==========================
+
+    model.eval()
+    correct = 0
+    total = 0
+
+    with torch.no_grad():
+        for images, labels in tqdm(test_loader, desc="Testing"):
+            images, labels = images.to(device), labels.to(device)
+            outputs = model(images)
+
+            _, predicted = torch.max(outputs, 1)
+            total += labels.size(0)
+            correct += (predicted == labels).sum().item()
+
+    test_acc = 100 * correct / total
+    print("Test Accuracy:", test_acc)
+
+    # Step learning rate scheduler
+    scheduler.step()
+
+# ==============================
+# 7. Save Model
+# ==============================
+
+torch.save(model.state_dict(), "model.pth")
+print("\nModel Saved Successfully ✅")
